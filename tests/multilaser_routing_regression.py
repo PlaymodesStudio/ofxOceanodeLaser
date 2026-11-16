@@ -89,7 +89,10 @@ struct ildaController {
     }
     glm::vec2 getZoneOffset(const string&) { return {zone*ZoneSize,0}; }
     Manager& getManager() { return manager; }
-    void publishLaserShape(const vector<glm::vec3>& v,const vector<ofColor>& c) { assert(v.size()==c.size()); }
+    string publishedZone;
+    void publishLaserShape(const vector<glm::vec3>& v,const vector<ofColor>& c, const string& zoneId) {
+        assert(v.size()==c.size()); publishedZone=zoneId;
+    }
 };
 struct Shape {
     std::shared_ptr<ildaController> controller=std::make_shared<ildaController>();
@@ -115,6 +118,7 @@ int main() {
     vector<ofxFatLine> line={ofxFatLine({{0,400,0},{800,400,0}},{{1,1,1},{1,1,1}})};
     line[0].setClosed(true);
     s.input(line);
+    assert(controller.publishedZone == s.selectedZoneId);
     assert(manager.draws==1 && manager.vertices.size()==2 && manager.closed);
     assert(near(manager.vertices[0].x,800) && near(manager.vertices[1].x,1600));
     assert(near(line[0].getVertices()[0].x,0)); // routing does not mutate upstream input

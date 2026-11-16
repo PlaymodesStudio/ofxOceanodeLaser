@@ -577,7 +577,8 @@ public:
     }
 
     // -------------------------------------------------------------------
-    // Simulator buffer — flat [x, y, r, g, b, ..., -1] per frame.
+    // Simulator buffer — flat [x, y, r, g, b, ..., -1] per frame,
+    // with stable zone IDs attached to each shape's range.
     // Mirrors the format sent by polyOscSender (x/y normalised by 800,
     // r/g/b in 0..1).  ildaShape calls this for every fatline it sends
     // to the laser. This method is append-only: it writes into the
@@ -586,23 +587,49 @@ public:
     // the laserSimulator always gets fresh data via getSimulatorData()
     // (and renders nothing when no shapes publish this frame).
     // -------------------------------------------------------------------
-    void publishLaserShape(const ofxFatLine& fat, const vector<ofColor>& colors) {
-        publishLaserShape(fat.getVertices(), colors);
+    void publishLaserShape(const ofxFatLine& fat, const vector<ofColor>& colors, const string &zoneId = "") {
+        publishLaserShape(fat.getVertices(), colors, zoneId);
     }
 
-    void publishLaserShape(const vector<glm::vec3>& vertices, const vector<ofColor>& colors) {
+    void publishLaserShape(const vector<glm::vec3>& vertices, const vector<ofColor>& colors, const string &zoneId = "") {
+        if(vertices.empty()) return;
+        const size_t begin = simulatorWriteBuffer.data.size();
         for (int i = 0; i < (int)vertices.size(); i++) {
-            simulatorWriteBuffer.push_back(vertices[i].x / 800.0f);
-            simulatorWriteBuffer.push_back(vertices[i].y / 800.0f);
-            simulatorWriteBuffer.push_back(colors[i].r / 255.0f);
-            simulatorWriteBuffer.push_back(colors[i].g / 255.0f);
-            simulatorWriteBuffer.push_back(colors[i].b / 255.0f);
+            simulatorWriteBuffer.data.push_back(vertices[i].x / ZoneSize);
+            simulatorWriteBuffer.data.push_back(vertices[i].y / ZoneSize);
+            simulatorWriteBuffer.data.push_back(colors[i].r / 255.0f);
+            simulatorWriteBuffer.data.push_back(colors[i].g / 255.0f);
+            simulatorWriteBuffer.data.push_back(colors[i].b / 255.0f);
         }
-        simulatorWriteBuffer.push_back(-1.0f);
+        simulatorWriteBuffer.data.push_back(-1.0f);
+        // Resolve the same first-zone fallback used by getZoneOffset(). Keep
+        // stable IDs so deleting/reordering zones cannot relabel buffered shapes.
+        simulatorWriteBuffer.shapes.push_back({getZoneStableId(findZoneIndex(zoneId)),
+                                               begin, simulatorWriteBuffer.data.size()});
     }
 
     const vector<float>& getSimulatorData() const {
-        return simulatorReadBuffer;
+        return simulatorReadBuffer.data;
+    }
+
+    // -1 previews the union of all assigned zones, once per shape. Assignment
+    // edits apply immediately, without waiting for another shape publication.
+    vector<float> getSimulatorData(int laserIndex) const {
+        vector<float> data;
+        for(const auto &shape : simulatorReadBuffer.shapes) {
+            for(const auto &zone : zones) {
+                if(zone.stableId != shape.zoneId) continue;
+                const bool assigned = laserIndex == -1
+                    ? std::any_of(zone.assigned.begin(), zone.assigned.end(), [](bool value){ return value; })
+                    : laserIndex >= 0 && laserIndex < static_cast<int>(zone.assigned.size()) && zone.assigned[laserIndex];
+                if(assigned) {
+                    data.insert(data.end(), simulatorReadBuffer.data.begin() + shape.begin,
+                                simulatorReadBuffer.data.begin() + shape.end);
+                }
+                break;
+            }
+        }
+        return data;
     }
 
     vector<ofxLaser::Point> getAllLaserPoints(){
@@ -898,8 +925,17 @@ private:
     // consumer (laserSimulator) reads simulatorReadBuffer during Phase A. This
     // decouples producer/consumer from Oceanode's unordered node-update order
     // and from the controller-runs-last ordering, with one frame of latency.
-    vector<float> simulatorWriteBuffer;
-    vector<float> simulatorReadBuffer;
+    struct SimulatorFrame {
+        struct ShapeRange {
+            string zoneId;
+            size_t begin, end;
+        };
+        vector<float> data;
+        vector<ShapeRange> shapes;
+        void clear() { data.clear(); shapes.clear(); }
+    };
+    SimulatorFrame simulatorWriteBuffer;
+    SimulatorFrame simulatorReadBuffer;
 
     int pointDraggingIndex;
 

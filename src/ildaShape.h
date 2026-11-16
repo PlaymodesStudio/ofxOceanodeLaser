@@ -70,10 +70,9 @@ public:
                     float colorSum = std::accumulate(colors.begin(), colors.end(), 0.0f, [](float current_sum, ofColor const& value) { return current_sum + std::max(value.r, std::max(value.g, value.b));});
 
                     if (sendBlackShapes || colorSum > (blackThreshold * 255 * vertices.size())){
-                        // Feed the simulator buffer with the same data that goes to the laser.
-                        // Must be called before drawDot/drawPoly so the frame stamp is updated
-                        // on the first shape of the frame regardless of draw order.
-                        controller->publishLaserShape(vertices, colors);
+                        // Keep local geometry and its zone for the raw App preview,
+                        // before routing offsets and ofxLaser point processing.
+                        controller->publishLaserShape(vertices, colors, selectedZoneId);
 
                         // Mask in the shape's local canvas before routing into a zone.
                         ofPolyline routedPoly(vertices);

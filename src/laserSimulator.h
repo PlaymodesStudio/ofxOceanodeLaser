@@ -11,7 +11,8 @@
 //    - ILDA (default): the selected Laser's post-routing/post-warp points,
 //      converted from lit runs to [x, y, r, g, b, ..., -1] geometry each frame.
 //    - App: the [x, y, r, g, b, ..., -1] buffer ILDA Shape nodes publish via
-//      controller->publishLaserShape(), i.e. the shapes before ofxLaser.
+//      controller->publishLaserShape(), filtered by the selected Laser's zone
+//      assignments, before ofxLaser processing.
 //
 //  World convention:
 //    - Floor  = XY plane (Z = 0)
@@ -234,8 +235,9 @@ public:
                 ImGui::BeginTooltip();
                 ImGui::TextUnformatted("ILDA: the selected Laser's final points from ofxLaser\n"
                                        "(zones, warping, path sampling, dot dwell).\n"
-                                       "App: the shapes ILDA Shape nodes send, before ofxLaser,\n"
-                                       "all zones together. Laser selection does not apply.");
+                                       "App: raw shapes in the selected Laser's assigned zones,\n"
+                                       "without warping or ILDA point processing.\n"
+                                       "All Lasers: all assigned zones, each raw shape once.");
                 ImGui::EndTooltip();
             }
 
@@ -378,10 +380,9 @@ private:
         selectedLaserData.clear();
         debugPointCount = 0;
         if(dataSource == DataApp) {
-            // The shapes as ILDA Shape nodes send them, before ofxLaser: every
-            // zone and laser together, with no warping, path sampling or dot
-            // dwell. The Laser selection does not apply.
-            selectedLaserData = controller->getSimulatorData();
+            // Retain local raw geometry, but respect projector zone assignments.
+            selectedLaserData = controller->getSimulatorData(
+                laserIndex.get() == availableLaserCount ? -1 : laserIndex.get());
             return;
         }
         if(laserIndex.get() == availableLaserCount) {

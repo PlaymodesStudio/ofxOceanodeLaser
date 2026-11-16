@@ -20,6 +20,7 @@ def method(source, signature):
 def main():
     parameter = (ROOT.parent / "ofxOceanode/src/ofxOceanodeParameter.h").read_text()
     simulator = (ROOT / "src/laserSimulator.h").read_text()
+    controller = (ROOT / "src/ildaController.h").read_text()
     code = r'''
 #include <cassert>
 #include <algorithm>
@@ -43,6 +44,8 @@ struct Output {
     USED_VIEW
 };
 struct ofEventArgs {};
+namespace glm { struct vec3 { float x, y, z; }; }
+struct ofColor { int r, g, b; };
 namespace ofxLaser {
 struct Point { float x, y, r, g, b; };
 }
@@ -60,8 +63,19 @@ struct Dropdown {
 };
 struct Controller {
     vector<ofxLaser::Point> data, secondLaser;
-    vector<float> appData;
-    const vector<float>& getSimulatorData() const { return appData; }
+    static constexpr float ZoneSize = 800;
+    struct Zone { string stableId; vector<bool> assigned; };
+    vector<Zone> zones;
+    SIMULATOR_FRAME;
+    SimulatorFrame simulatorReadBuffer, simulatorWriteBuffer;
+    GET_ZONE_ID
+    FIND_ZONE
+    PUBLISH_SHAPE
+    GET_APP_DATA
+    void advanceFrame() {
+        std::swap(simulatorReadBuffer, simulatorWriteBuffer);
+        simulatorWriteBuffer.clear();
+    }
     vector<string> names = {"Laser 1", "Laser 2"};
     uint64_t revision = 0;
     int reads = 0;
@@ -216,17 +230,66 @@ int main() {
     const int reads = s.controller->reads;
     s.update(args);
     assert(s.laserIndex.get() == 0 && s.renderedData.empty() && s.controller->reads == reads);
-    // App shows the shapes ILDA Shape nodes publish, before ofxLaser, without
-    // reading any laser; ILDA, the default, shows the selected laser's points.
+    // App filters the production controller's raw shape buffer by assignment,
+    // without reading ILDA points or transforming/sampling the raw geometry.
     ofJson ildaPreset;
     s.presetSave(ildaPreset);
     assert(ildaPreset["DataSource"] == "ILDA");
     s.dataSource = Simulator::DataApp;
-    s.controller->appData = {0.5f,0.5f,1,0,0,-1, 0.1f,0.2f,0,1,0, 0.3f,0.4f,0,1,0,-1};
+    auto& c = *s.controller;
+    c.names = {"Laser 1", "Laser 2"};
+    ++c.revision;
+    c.zones = {{"zone-1", {true,false}}, {"zone-2", {false,true}},
+               {"unassigned", {false,false}}};
+    const vector<float> first = {0.5f,0.5f,1,0,0,-1};
+    const vector<float> second = {0.1f,0.2f,0,1,0, 0.3f,0.4f,0,1,0,-1};
+    vector<float> both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    c.publishLaserShape({{400,400,0}}, {{255,0,0}}, "zone-1");
+    c.publishLaserShape({{80,160,0}, {240,320,0}}, {{0,255,0}, {0,255,0}}, "zone-2");
+    c.publishLaserShape({{800,800,0}}, {{0,0,255}}, "unassigned");
+    assert(c.getSimulatorData(-1).empty()); // unpublished write buffer stays private
+    c.advanceFrame();
+    s.refreshLasers();
+    s.laserIndex.value = 0;
     s.update(args);
-    assert(s.renderedData == s.controller->appData && s.controller->reads == reads);
+    assert(s.renderedData == first && c.reads == reads);
+    assert(s.debugVertexCount == 1 && s.debugDotCount == 1);
+    s.laserIndex.value = 1;
+    s.update(args);
+    assert(s.renderedData == second && c.reads == reads);
+    s.laserIndex.value = 2; // All: omit unassigned zones
+    s.update(args);
+    assert(s.renderedData == both && c.reads == reads);
     assert(s.debugVertexCount == 3 && s.debugShapeCount == 2 && s.debugDotCount == 1);
     assert(s.debugPointCount == 0); // App reads no laser points
+    c.zones[0].assigned[1] = true; // shared zone; each shape appears once in All
+    s.update(args);
+    assert(s.renderedData == both);
+    s.laserIndex.value = 1;
+    s.update(args);
+    assert(s.renderedData == both); // edits apply to already published shapes
+    c.zones[0].assigned = {false,false};
+    s.laserIndex.value = 0;
+    s.update(args);
+    assert(s.renderedData.empty());
+    std::swap(c.zones[0], c.zones[1]); // stable identity survives reordering
+    s.laserIndex.value = 1;
+    s.update(args);
+    assert(s.renderedData == second);
+    c.zones.erase(c.zones.begin()); // deleted zone must not fall back to zone 1
+    s.update(args);
+    assert(s.renderedData.empty());
+    assert(c.getSimulatorData(99).empty() && c.getSimulatorData(-2).empty());
+    c.advanceFrame(); // no new publications clears stale data and zone tags
+    assert(c.getSimulatorData(-1).empty());
+    c.zones[0].assigned = {true};
+    c.publishLaserShape({{400,400,0}}, {{255,0,0}}); // legacy publisher: first zone
+    c.publishLaserShape({}, {}, "zone-1"); // empty input adds no phantom shape
+    c.advanceFrame();
+    assert(c.getSimulatorData(0) == first && c.getSimulatorData(1).empty());
+    c.zones.clear();
+    assert(c.getSimulatorData(-1).empty());
     ofJson appPreset;
     s.presetSave(appPreset);
     assert(appPreset["DataSource"] == "App");
@@ -278,6 +341,11 @@ int main() {
     code = code.replace("REFRESH_LASERS", method(simulator, "void refreshLasers("))
     code = code.replace("SAVE_PRESET", method(simulator, "void presetSave("))
     code = code.replace("RECALL_PRESET", method(simulator, "void presetRecallAfterSettingParameters("))
+    code = code.replace("SIMULATOR_FRAME", method(controller, "struct SimulatorFrame"))
+    code = code.replace("GET_ZONE_ID", method(controller, "string getZoneStableId("))
+    code = code.replace("FIND_ZONE", method(controller, "int findZoneIndex("))
+    code = code.replace("PUBLISH_SHAPE", method(controller, "void publishLaserShape(const vector<glm::vec3>&"))
+    code = code.replace("GET_APP_DATA", method(controller, "vector<float> getSimulatorData(int"))
     with tempfile.TemporaryDirectory(prefix="laser-view-") as directory:
         source, binary = Path(directory) / "test.cpp", Path(directory) / "test"
         source.write_text(code)
@@ -285,7 +353,7 @@ int main() {
                         "-fsanitize=address,undefined", "-I", str(ROOT.parent.parent / "libs/json/include"),
                         str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=10)
-    print("Simulator regression passed: view demand, single/all projectors, boundaries, blanking, dots and repeated points, point counts, ILDA/App data, toolbar preset round trips, legacy defaults, list changes, empty data.")
+    print("Simulator regression passed: view demand, single/all projectors, boundaries, blanking, dots and repeated points, point counts, ILDA/App data, raw zone routing/reassignment/deletion, toolbar preset round trips, legacy defaults, list changes, empty data.")
 
 
 if __name__ == "__main__":
