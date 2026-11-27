@@ -25,6 +25,8 @@ public:
         ofxLaser::ZoneId laserZoneId;
         vector<bool> assigned;
         vector<array<glm::vec2, 4>> warps;
+        vector<bool> planarWarps;
+        vector<bool> autoFitX;
     };
 
     ildaController() : ofxOceanodeBaseController("ILDA"){
@@ -385,6 +387,28 @@ public:
                         ImGui::EndCombo();
                     }
                     auto &warpPoints = zones[selectedZoneIndex].warps[i];
+                    bool usePlanarWarp = zones[selectedZoneIndex].planarWarps[i];
+                    if(ImGui::Checkbox("Planar ray-plane warp", &usePlanarWarp)){
+                        zones[selectedZoneIndex].planarWarps[i] = usePlanarWarp;
+                        applyWarpPointsToLaser(i, selectedZoneIndex);
+                        saveZones();
+                    }
+                    bool useAutoFitX = zones[selectedZoneIndex].autoFitX[i];
+                    if(ImGui::Checkbox("Planar auto fit X to laser FOV", &useAutoFitX)){
+                        zones[selectedZoneIndex].autoFitX[i] = useAutoFitX;
+                        applyWarpPointsToLaser(i, selectedZoneIndex);
+                        saveZones();
+                    }
+                    if(ImGui::SliderFloat("FOV X", &projectorFovX[i], 1.0f, 120.0f)){
+                        for(int zoneIndex = 0; zoneIndex < static_cast<int>(zones.size()); zoneIndex++)
+                            applyWarpPointsToLaser(i, zoneIndex);
+                    }
+                    if(ImGui::IsItemDeactivatedAfterEdit()) saveZones();
+                    if(ImGui::SliderFloat("FOV Y", &projectorFovY[i], 1.0f, 120.0f)){
+                        for(int zoneIndex = 0; zoneIndex < static_cast<int>(zones.size()); zoneIndex++)
+                            applyWarpPointsToLaser(i, zoneIndex);
+                    }
+                    if(ImGui::IsItemDeactivatedAfterEdit()) saveZones();
                     if(ImGui::Button("Reset Selected Warp")){
                         warpPoints = defaultWarp();
                         pointDraggingIndex = -1;
@@ -677,12 +701,24 @@ private:
     }
 
     void ensureWarpCount(ZoneConfig &zoneConfig){
+        ensureProjectorFovCount();
         while(zoneConfig.warps.size() < static_cast<size_t>(laser.getNumLasers())){
             zoneConfig.warps.push_back(defaultWarp());
         }
         while(zoneConfig.assigned.size() < static_cast<size_t>(laser.getNumLasers())){
             zoneConfig.assigned.push_back(false);
         }
+        while(zoneConfig.planarWarps.size() < static_cast<size_t>(laser.getNumLasers())){
+            zoneConfig.planarWarps.push_back(false);
+        }
+        while(zoneConfig.autoFitX.size() < static_cast<size_t>(laser.getNumLasers())){
+            zoneConfig.autoFitX.push_back(false);
+        }
+    }
+
+    void ensureProjectorFovCount(){
+        while(projectorFovX.size() < static_cast<size_t>(laser.getNumLasers())) projectorFovX.push_back(60.0f);
+        while(projectorFovY.size() < static_cast<size_t>(laser.getNumLasers())) projectorFovY.push_back(60.0f);
     }
 
     void syncZoneAssignment(int laserIndex, int zoneIndex){
@@ -707,6 +743,7 @@ private:
     void addManagedLaser(){
         laser.createAndAddLaser();
         const int laserIndex = laser.getNumLasers() - 1;
+        ensureProjectorFovCount();
         auto &projector = laser.getLaser(laserIndex);
         projector->armed = false;
         for(int zoneIndex = 0; zoneIndex < static_cast<int>(zones.size()); zoneIndex++){
@@ -729,7 +766,15 @@ private:
             if(laserIndex < static_cast<int>(zoneConfig.warps.size())){
                 zoneConfig.warps.erase(zoneConfig.warps.begin() + laserIndex);
             }
+            if(laserIndex < static_cast<int>(zoneConfig.planarWarps.size())){
+                zoneConfig.planarWarps.erase(zoneConfig.planarWarps.begin() + laserIndex);
+            }
+            if(laserIndex < static_cast<int>(zoneConfig.autoFitX.size())){
+                zoneConfig.autoFitX.erase(zoneConfig.autoFitX.begin() + laserIndex);
+            }
         }
+        if(laserIndex < static_cast<int>(projectorFovX.size())) projectorFovX.erase(projectorFovX.begin() + laserIndex);
+        if(laserIndex < static_cast<int>(projectorFovY.size())) projectorFovY.erase(projectorFovY.begin() + laserIndex);
         lasersRevision++;
         saveZones();
     }
@@ -819,6 +864,16 @@ private:
 
     void loadZones(){
         ofJson json = ofLoadJson("ildaZones.json");
+        if(json.contains("projectorFov") && json["projectorFov"].is_array()){
+            ensureProjectorFovCount();
+            const auto &fovJson = json["projectorFov"];
+            for(int laserIndex = 0; laserIndex < static_cast<int>(fovJson.size()) && laserIndex < laser.getNumLasers(); laserIndex++){
+                if(fovJson[laserIndex].is_array() && fovJson[laserIndex].size() >= 2){
+                    projectorFovX[laserIndex] = fovJson[laserIndex][0].get<float>();
+                    projectorFovY[laserIndex] = fovJson[laserIndex][1].get<float>();
+                }
+            }
+        }
         if(json.contains("zones") && json["zones"].is_array()){
             for(const auto &zoneJson : json["zones"]){
                 vector<bool> assignments;
@@ -833,6 +888,18 @@ private:
                                 warpsJson[laserIndex][pointIndex][0].get<float>(),
                                 warpsJson[laserIndex][pointIndex][1].get<float>());
                         }
+                    }
+                }
+                if(zoneJson.contains("planarWarps") && zoneJson["planarWarps"].is_array()){
+                    const auto &planarWarpsJson = zoneJson["planarWarps"];
+                    for(int laserIndex = 0; laserIndex < static_cast<int>(planarWarpsJson.size()) && laserIndex < laser.getNumLasers(); laserIndex++){
+                        config.planarWarps[laserIndex] = planarWarpsJson[laserIndex].get<bool>();
+                    }
+                }
+                if(zoneJson.contains("autoFitX") && zoneJson["autoFitX"].is_array()){
+                    const auto &autoFitXJson = zoneJson["autoFitX"];
+                    for(int laserIndex = 0; laserIndex < static_cast<int>(autoFitXJson.size()) && laserIndex < laser.getNumLasers(); laserIndex++){
+                        config.autoFitX[laserIndex] = autoFitXJson[laserIndex].get<bool>();
                     }
                 }
             }
@@ -858,17 +925,24 @@ private:
         ofJson json;
         json["version"] = 1;
         json["zones"] = ofJson::array();
+        json["projectorFov"] = ofJson::array();
+        for(int laserIndex = 0; laserIndex < laser.getNumLasers(); laserIndex++)
+            json["projectorFov"].push_back({projectorFovX[laserIndex], projectorFovY[laserIndex]});
         for(const auto &config : zones){
             ofJson zoneJson;
             zoneJson["id"] = config.stableId;
             zoneJson["name"] = config.name;
             zoneJson["assigned"] = ofJson::array();
             zoneJson["warps"] = ofJson::array();
+            zoneJson["planarWarps"] = ofJson::array();
+            zoneJson["autoFitX"] = ofJson::array();
             for(int laserIndex = 0; laserIndex < laser.getNumLasers(); laserIndex++){
                 zoneJson["assigned"].push_back(laserIndex < static_cast<int>(config.assigned.size()) && config.assigned[laserIndex]);
                 ofJson warpJson = ofJson::array();
                 for(const auto &point : config.warps[laserIndex]) warpJson.push_back({point.x, point.y});
                 zoneJson["warps"].push_back(warpJson);
+                zoneJson["planarWarps"].push_back(config.planarWarps[laserIndex]);
+                zoneJson["autoFitX"].push_back(config.autoFitX[laserIndex]);
             }
             json["zones"].push_back(zoneJson);
         }
@@ -886,16 +960,20 @@ private:
 
         const auto &warpPoints = zones[zoneIndex].warps[laserIndex];
 
-        // This controller owns a single four-corner warp. Force the output zone
-        // to use that transform so a previously persisted complex transform
-        // cannot silently override it and look like a second warp.
-        outputZone->transformType = 0;
+        // Keep identical controls on both transforms so the toggle compares
+        // the legacy bilinear quad against the physical planar ray mapping.
+        const auto &p = warpPoints;
+        const auto topLeft = p[0] * ZoneSize;
+        const auto topRight = p[1] * ZoneSize;
+        const auto bottomLeft = p[2] * ZoneSize;
+        const auto bottomRight = p[3] * ZoneSize;
         outputZone->zoneTransformQuad.setDstCorners(
-            warpPoints[0] * ZoneSize,
-            warpPoints[1] * ZoneSize,
-            warpPoints[2] * ZoneSize,
-            warpPoints[3] * ZoneSize
-        );
+            topLeft, topRight, bottomLeft, bottomRight);
+        outputZone->zoneTransformPlanar.setDstCorners(
+            topLeft, topRight, bottomLeft, bottomRight);
+        outputZone->zoneTransformPlanar.setFov(projectorFovX[laserIndex], projectorFovY[laserIndex]);
+        outputZone->zoneTransformPlanar.setAutoFitX(zones[zoneIndex].autoFitX[laserIndex]);
+        outputZone->transformType = zones[zoneIndex].planarWarps[laserIndex] ? 1 : 0;
         outputZone->update();
     }
 
@@ -911,6 +989,8 @@ private:
     ofxLaser::Manager laser;
     ofxLaser::DacAssigner* dacAssigner;
     vector<ZoneConfig> zones;
+    vector<float> projectorFovX;
+    vector<float> projectorFovY;
     uint64_t zonesRevision = 0;
     uint64_t lasersRevision = 0;
     int selectedZoneIndex = 0;
