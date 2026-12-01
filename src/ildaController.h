@@ -9,11 +9,13 @@
 #define testController_h
 
 #include "ofxOceanodeBaseController.h"
+#include "ofxOceanodeShared.h"
 #include "imgui.h"
 #include "ofxLaserManager.h"
 #include "ofxFatLine.h"
 #include "ildaMaskField.h"
 #include <array>
+#include <map>
 
 class ildaController : public ofxOceanodeBaseController{
 public:
@@ -114,6 +116,17 @@ public:
         
         freeze = false;
         pointDraggingIndex = -1;
+
+        // Controllers have no preset hooks of their own, so Auto Arm travels in
+        // a sidecar file inside the preset folder (see savePresetState()).
+        presetListeners.push(ofxOceanodeShared::getPresetWasSavedEvent().newListener([this](){
+            savePresetState(ofxOceanodeShared::getCurrentPresetPath());
+        }));
+        presetListeners.push(ofxOceanodeShared::getPresetHasLoadedEvent().newListener([this](){
+            // Pasting nodes raises the same event; it must not revert the toggle.
+            if(ofxOceanodeShared::getPresetLoadType() != ofxOceanodePresetLoadType_FullPreset) return;
+            loadPresetState(ofxOceanodeShared::getCurrentPresetPath());
+        }));
     };
     ~ildaController(){ saveZones(); };
     
@@ -153,6 +166,9 @@ public:
             }
             firstUpdate = false;
         }
+
+        if(autoArm) armAllLasers();
+        else autoArmedDacs.clear();
   
  
     }
@@ -163,6 +179,8 @@ public:
 		ImGui::SameLine();
 		if(ImGui::Button("Add Laser")) addManagedLaser();
 		ImGui::Checkbox("Freeze", &freeze);
+        ImGui::Checkbox("Auto Arm", &autoArm);
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Saved with the preset. While on, every laser is kept armed.");
         if(ImGui::SliderFloat("Master Intensity", (float*)&laser.globalBrightness.get(), 0.0f, 1.0f)){
             //newValue.notify(f);
         }
@@ -231,10 +249,13 @@ public:
                 
                 //            gui->add(armed.set("ARMED", false));
                 //            armed.addListener(this, &ofxLaser::Projector::setArmed);
+                // Auto Arm re-arms every frame, so the per-laser toggle is locked.
+                ImGui::BeginDisabled(autoArm);
                 if(ImGui::Checkbox("Armed", (bool *)&projectorRef->armed.get())){
 					bool shouldBeArmed = projectorRef->armed.get();
                     if(projectorRef->hasDac()) projectorRef->getDac()->setArmed(shouldBeArmed);
                 }
+                ImGui::EndDisabled();
                 
                 //            gui->add(testPattern.set("Test Pattern", 0,0,numTestPatterns));
                 //            gui->add(resetDac.set("Reset DAC", false));
@@ -733,6 +754,51 @@ private:
         if(wanted) applyWarpPointsToLaser(laserIndex, zoneIndex);
     }
 
+    // Arms every laser that is not armed yet. Laser::setDac() and Add Laser
+    // both reset `armed`, so Auto Arm calls this every update rather than once.
+    // `armed` can also read true while the DAC was never told (settings restored
+    // at startup), and a DAC has no armed getter, so remember which DAC each
+    // laser was armed on. Re-arming blindly every frame would restart the DAC's
+    // blanking period and keep the output dark.
+    void armAllLasers(){
+        bool changed = false;
+        for(auto &projector : laser.getLasers()){
+            auto *dac = projector->hasDac() ? projector->getDac().get() : nullptr;
+            auto &armedDac = autoArmedDacs[projector.get()];
+            if(projector->armed.get() && armedDac == dac) continue;
+            if(!projector->armed.get()){
+                projector->armed.setWithoutEventNotifications(true);
+                changed = true;
+            }
+            if(dac) dac->setArmed(true);
+            armedDac = dac;
+        }
+        // ILDA Projector nodes resync their Armed checkbox on a revision change.
+        if(changed) lasersRevision++;
+    }
+
+    static string presetStateFile(const string &presetPath){
+        return presetPath + "/ildaController.json";
+    }
+
+    void savePresetState(const string &presetPath){
+        if(presetPath.empty()) return;
+        ofJson json;
+        json["autoArm"] = autoArm;
+        ofSavePrettyJson(presetStateFile(presetPath), json);
+    }
+
+    // Presets saved before Auto Arm existed, and New Preset, recall it off.
+    // Turning it off never disarms a laser.
+    void loadPresetState(const string &presetPath){
+        autoArm = false;
+        if(presetPath.empty() || !ofFile::doesFileExist(presetStateFile(presetPath))) return;
+        const ofJson json = ofLoadJson(presetStateFile(presetPath));
+        if(json.is_object() && json.contains("autoArm") && json["autoArm"].is_boolean())
+            autoArm = json["autoArm"].get<bool>();
+        if(autoArm) armAllLasers();
+    }
+
     void relayoutInputZones(){
         auto inputZones = laser.getLaserState().canvasTarget->getInputZones();
         for(int i = 0; i < static_cast<int>(inputZones.size()); i++){
@@ -998,6 +1064,9 @@ private:
  ofParameter<void> saveConfig;
  bool freeze;
  bool firstUpdate;
+ bool autoArm = false;
+ ofEventListeners presetListeners;
+ std::map<ofxLaser::Laser*, ofxLaser::DacBase*> autoArmedDacs;
 
     // Double-buffered simulator data. Producers (ildaShape via publishLaserShape)
     // append to simulatorWriteBuffer during Phase A (node updates). In Phase B
