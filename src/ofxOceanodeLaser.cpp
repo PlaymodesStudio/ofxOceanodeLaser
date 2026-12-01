@@ -10,6 +10,7 @@
 #include "ildaController.h"
 #include "ildaProjector.h"
 #include "ildaShape.h"
+#include "ildaEdgeBlend.h"
 #include "ildaMask.h"
 #include "laserSimulator.h"
 #include "polyOscSender.h"
@@ -21,6 +22,7 @@ namespace ofxOceanodeLaser{
 void registerModels(ofxOceanode &o, std::shared_ptr<ildaController> ildaController){
     o.registerModel<ildaProjector>("ILDA", ildaController);
     o.registerModel<ildaShape>("ILDA", ildaController);
+    o.registerModel<ildaEdgeBlend>("ILDA");
     o.registerModel<ildaMask>("ILDA", ofxOceanodeNodeRegistrationFlags::Sink, ildaController);
     o.registerModel<laserSimulator>("ILDA", ofxOceanodeNodeRegistrationFlags::Sink, ildaController);
     o.registerModel<polyOscSender>("ILDA", o.getController<ofxOceanodeOSCController>());
