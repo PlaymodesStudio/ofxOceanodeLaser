@@ -397,12 +397,19 @@ public:
                         ImGui::TreePop();
                         continue;
                     }
-                    selectedZoneIndex = ofClamp(selectedZoneIndex, 0, static_cast<int>(zones.size()) - 1);
+                    // Each laser keeps its own selection, so viewing Zone 1 on
+                    // one laser does not switch the zone shown on the others.
+                    int selectedZoneIndex = getSelectedZoneIndex(i);
                     vector<string> zoneNames = getZoneNames();
                     if(ImGui::BeginCombo("Zone", zoneNames[selectedZoneIndex].c_str())){
                         for(int zoneIndex = 0; zoneIndex < static_cast<int>(zoneNames.size()); zoneIndex++){
                             bool selected = zoneIndex == selectedZoneIndex;
-                            if(ImGui::Selectable(zoneNames[zoneIndex].c_str(), selected)) selectedZoneIndex = zoneIndex;
+                            if(ImGui::Selectable(zoneNames[zoneIndex].c_str(), selected) && !selected){
+                                selectedZoneIndex = zoneIndex;
+                                selectedZoneIds[i] = zones[zoneIndex].stableId;
+                                pointDraggingIndex = -1;
+                                saveZones();
+                            }
                             if(selected) ImGui::SetItemDefaultFocus();
                         }
                         ImGui::EndCombo();
@@ -799,6 +806,31 @@ private:
         if(autoArm) armAllLasers();
     }
 
+    // Zone shown in a laser's Warping section, stored per laser as the zone's
+    // stable ID so deleting or reordering zones cannot shift it. A laser with
+    // no valid stored zone (older ildaZones.json, new laser, deleted zone)
+    // starts on its first assigned zone, else the first zone. Needs zones.
+    int getSelectedZoneIndex(int laserIndex){
+        if(selectedZoneIds.size() < static_cast<size_t>(laser.getNumLasers()))
+            selectedZoneIds.resize(laser.getNumLasers());
+        string &selectedId = selectedZoneIds[laserIndex];
+        if(!selectedId.empty()){
+            for(int zoneIndex = 0; zoneIndex < static_cast<int>(zones.size()); zoneIndex++){
+                if(zones[zoneIndex].stableId == selectedId) return zoneIndex;
+            }
+        }
+        int fallback = 0;
+        for(int zoneIndex = 0; zoneIndex < static_cast<int>(zones.size()); zoneIndex++){
+            const auto &assigned = zones[zoneIndex].assigned;
+            if(laserIndex < static_cast<int>(assigned.size()) && assigned[laserIndex]){
+                fallback = zoneIndex;
+                break;
+            }
+        }
+        selectedId = zones[fallback].stableId;
+        return fallback;
+    }
+
     void relayoutInputZones(){
         auto inputZones = laser.getLaserState().canvasTarget->getInputZones();
         for(int i = 0; i < static_cast<int>(inputZones.size()); i++){
@@ -841,6 +873,7 @@ private:
         }
         if(laserIndex < static_cast<int>(projectorFovX.size())) projectorFovX.erase(projectorFovX.begin() + laserIndex);
         if(laserIndex < static_cast<int>(projectorFovY.size())) projectorFovY.erase(projectorFovY.begin() + laserIndex);
+        if(laserIndex < static_cast<int>(selectedZoneIds.size())) selectedZoneIds.erase(selectedZoneIds.begin() + laserIndex);
         lasersRevision++;
         saveZones();
     }
@@ -882,7 +915,6 @@ private:
             zones[i].laserZoneId = inputZones[i]->getZoneId();
         laser.setCanvasSize(zones.size() * ZoneSize, ZoneSize);
         relayoutInputZones();
-        selectedZoneIndex = ofClamp(selectedZoneIndex, 0, static_cast<int>(zones.size()) - 1);
         zonesRevision++;
     }
 
@@ -940,6 +972,11 @@ private:
                 }
             }
         }
+        selectedZoneIds.clear();
+        if(json.contains("selectedZones") && json["selectedZones"].is_array()){
+            for(const auto &selectedJson : json["selectedZones"])
+                selectedZoneIds.push_back(selectedJson.is_string() ? selectedJson.get<string>() : "");
+        }
         if(json.contains("zones") && json["zones"].is_array()){
             for(const auto &zoneJson : json["zones"]){
                 vector<bool> assignments;
@@ -992,8 +1029,11 @@ private:
         json["version"] = 1;
         json["zones"] = ofJson::array();
         json["projectorFov"] = ofJson::array();
-        for(int laserIndex = 0; laserIndex < laser.getNumLasers(); laserIndex++)
+        json["selectedZones"] = ofJson::array();
+        for(int laserIndex = 0; laserIndex < laser.getNumLasers(); laserIndex++){
             json["projectorFov"].push_back({projectorFovX[laserIndex], projectorFovY[laserIndex]});
+            json["selectedZones"].push_back(laserIndex < static_cast<int>(selectedZoneIds.size()) ? selectedZoneIds[laserIndex] : "");
+        }
         for(const auto &config : zones){
             ofJson zoneJson;
             zoneJson["id"] = config.stableId;
@@ -1059,7 +1099,7 @@ private:
     vector<float> projectorFovY;
     uint64_t zonesRevision = 0;
     uint64_t lasersRevision = 0;
-    int selectedZoneIndex = 0;
+    vector<string> selectedZoneIds;
 
  ofParameter<void> saveConfig;
  bool freeze;
